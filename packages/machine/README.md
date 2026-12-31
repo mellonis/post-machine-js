@@ -1008,7 +1008,7 @@ Halt breakpoints:
 pm.setBreakpoint(haltState, { before: true });       // pause at halt entry (filter shape is decorative)
 ```
 
-> Engine v7 collapsed `haltState.debug` to a `boolean` — halt has one meaningful pause moment. The `filter` shape passed to `pm.setBreakpoint(haltState, …)` is kept for API stability but is now decorative: any registered halt breakpoint enables the engine-level boolean, and the registry entry drives only the arrival-path filtering in the `debugRun()` session's pause filter. The pause fires on the AFTER side of the iter whose transition leads to halt.
+> **Halt breakpoints now pause on subroutine returns as well as program exit.** Both `pm.setBreakpoint(haltState, …)` and `haltState.debug = true` pause on the AFTER side of every transition into halt, including returns from groups. Continuing after a return resumes the caller; only program exit emits the terminal `halt` event. The registry's `filter` argument is kept for API stability and does not select the pause side.
 
 Abort breakpoints — same shape, the sibling sentinel:
 
@@ -1053,7 +1053,7 @@ haltState.debug = null;                              // ok — alias of false
 haltState.debug = { before: true };                  // throws: "haltState.debug only accepts boolean..."
 ```
 
-Direct halt writes bypass PostMachine's registry — they enable the engine pause but `pm.listBreakpoints()` won't record them. Use `pm.setBreakpoint(haltState, …)` when arrival-path filtering or registry awareness matters; use the direct write for ad-hoc halt-pause toggling in tools that don't need the registry.
+Direct halt writes toggle the engine's process-wide flag without adding an entry to `pm.listBreakpoints()`. Use `pm.setBreakpoint(haltState, …)` to track the breakpoint in the registry.
 
 `abortState` behaves identically — direct boolean writes pass straight through, object writes throw:
 

@@ -66,6 +66,7 @@ export class PostDebugSession {
   };
   #prevState: State | null = null;
   #prevJsSymbol: symbol | null = null;
+  #haltTransitionIds: Set<string> | null = null;
   /** Latest pause's `arrivalPath`. Read by `stepInstruction()` to anchor the
    *  click-time `(scope, instructionIndex)` it must advance past. */
   #lastPausedPath: Path | null = null;
@@ -133,9 +134,8 @@ export class PostDebugSession {
         this.#pendingStepInstruction = null;
       }
 
-      // Apply post-machine breakpoint registry filter — fire only when the
-      // engine pause was triggered by a registered breakpoint (or by a
-      // step-mode endpoint / manual pause).
+      // Filter shared-State breakpoints by arrival path, but also honor
+      // sentinel flags set directly on the engine.
       if (!this.#shouldFire(raw, wrapped)) {
         this.#engineSession.continue();
         return;
@@ -164,9 +164,7 @@ export class PostDebugSession {
       for (const fn of this.#listeners.abort) void fn(result);
     });
 
-    // Touch unused fields to satisfy the noUnusedLocals heuristic — they exist
-    // for future wrappers that need to read them.
-    void this.#postMachine;
+    // Reserved for future wrappers.
     void this.#entryPath;
   }
 
@@ -293,10 +291,27 @@ export class PostDebugSession {
     return current.instructionIndex === click.instructionIndex;
   }
 
-  // Decide whether a raw engine pause should surface to post-machine pause
-  // listeners. Step-mode endpoints and manual pauses always pass through;
-  // breakpoint-cause pauses are filtered against the registry so only
-  // path-registered or halt-registered states fire.
+  #isHaltTransition(raw: EnginePausedMachineState): boolean {
+    if (raw.nextState.isHalt) return true;
+
+    // On a return the engine yields the caller's continuation as nextState.
+    // Resolve the actual edge instead: both the real halt and frame-local
+    // halt markers have isHalt set. Index once, only if a pause needs it.
+    if (this.#haltTransitionIds === null) {
+      const { initialState, tapeBlock } = this.#postMachine;
+      const { nodes } = State.toGraph(initialState, tapeBlock);
+      this.#haltTransitionIds = new Set();
+      for (const node of Object.values(nodes)) {
+        for (const transition of node.transitions) {
+          if (nodes[transition.nextStateId].isHalt) {
+            this.#haltTransitionIds.add(transition.id);
+          }
+        }
+      }
+    }
+    return this.#haltTransitionIds.has(raw.matchedTransition.id);
+  }
+
   #shouldFire(raw: EnginePausedMachineState, wrapped: MachineState): boolean {
     const cause = raw.pause.cause;
     if (cause === 'step' || cause === 'manual') {
@@ -304,8 +319,9 @@ export class PostDebugSession {
     }
     // cause: 'breakpoint' — apply registry filter.
     const breakpoints = this.#getBreakpoints();
-    const nextIsHalt = raw.nextState instanceof State && raw.nextState.isHalt;
-    if (nextIsHalt && breakpoints.some((bp) => bp.kind === 'halt')) {
+    if (raw.pause.side === 'after'
+      && (haltState.debug || breakpoints.some((bp) => bp.kind === 'halt'))
+      && this.#isHaltTransition(raw)) {
       return true;
     }
     // Abort-imminent pause: the engine fires it when

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Halt breakpoints** — `debugRun()` now honors direct `haltState.debug = true` writes. Both this flag and `pm.setBreakpoint(haltState, …)` now pause on subroutine and group returns, not just at program exit.
+
 ## [7.1.0] - 2026-07-06
 
 The `abort` command — machine-wide abnormal termination adopting the engine's `abortState` sentinel (turing-machine-js 7.1.0) — plus the run/session surface around it.
