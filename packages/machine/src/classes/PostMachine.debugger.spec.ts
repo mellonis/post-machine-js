@@ -4,6 +4,7 @@
 
 import {
   PostMachine,
+  State,
   Tape,
   abort,
   abortState,
@@ -430,16 +431,91 @@ describe('PostDebugSession — step controls and lifecycle', () => {
     expect(called).toBe(false);
   });
 
-  test('a halt breakpoint surfaces a breakpoint-cause pause', async () => {
+  test.each(['direct', 'registry', 'off'])('halt breakpoints at nested returns and program exit (%s)', async (mode) => {
+    const machine = new PostMachine({
+      10: call('foo'), 20: mark, 30: stop,
+      foo: { 1: mark, 2: call('bar'), 3: right, 4: stop },
+      bar: { 1: mark, 2: right, 3: stop },
+    });
+    const graph = vi.spyOn(State, 'toGraph');
+    try {
+      const session = machine.debugRun();
+      if (mode === 'direct') haltState.debug = true;
+      if (mode === 'registry') machine.setBreakpoint(haltState, { before: true });
+
+      const events: string[] = [];
+      session.on('pause', (m) => {
+        events.push(`${m.pause.side}:${m.pause.cause}:${formatPath(m.arrivalPath)}`);
+        session.continue();
+      });
+      session.on('halt', () => { events.push('halt'); });
+      await session.start();
+
+      expect(events).toEqual(mode === 'off' ? ['halt'] : [
+        'after:breakpoint:bar::2',
+        'after:breakpoint:foo::3',
+        'after:breakpoint:20',
+        'halt',
+      ]);
+      expect(graph).toHaveBeenCalledTimes(mode === 'off' ? 0 : 1);
+    } finally {
+      graph.mockRestore();
+      machine.clearBreakpoints();
+      haltState.debug = false;
+    }
+  });
+
+  test('a registered halt still forwards a pending engine pause if the flag changes during step', async () => {
     const machine = new PostMachine({ 10: mark, 20: stop });
     machine.setBreakpoint(haltState, { before: true });
 
-    const causes: string[] = [];
-    const session = machine.debugRun();
-    session.on('pause', (m) => { causes.push(m.pause.cause); session.continue(); });
-    await session.start();
+    try {
+      const causes: string[] = [];
+      const session = machine.debugRun();
+      session.on('step', () => { haltState.debug = false; });
+      session.on('pause', (m) => { causes.push(m.pause.cause); session.continue(); });
+      await session.start();
+      expect(causes).toEqual(['breakpoint']);
+    } finally {
+      machine.clearBreakpoints();
+    }
+  });
 
-    expect(causes).toContain('breakpoint');
+  test.each([[' ', '10'], ['*', '20']])('halt only forwards the matched edge, not a sibling breakpoint (read "%s")', async (symbol, path) => {
+    const machine = new PostMachine({ 10: check(20, 40), 20: mark(40), 30: check(20, 40), 40: stop });
+    machine.replaceTapeWith(new Tape({ alphabet: machine.tape.alphabet, symbols: [symbol] }));
+    // 10 and 30 share a State. Only 10 executes; its blank edge alone targets halt.
+    machine.setBreakpoint('30', { before: true, after: true });
+    machine.setBreakpoint(haltState, { before: true });
+    try {
+      const pauses: string[] = [];
+      const session = machine.debugRun();
+      session.on('pause', (m) => {
+        pauses.push(`${m.pause.side}:${formatPath(m.arrivalPath)}`);
+        session.continue();
+      });
+      await session.start();
+      expect(pauses).toEqual([`after:${path}`]);
+    } finally {
+      machine.clearBreakpoints();
+    }
+  });
+
+  test('halt does not surface an unrelated after breakpoint on an abort-bound transition', async () => {
+    const machine = new PostMachine({ 10: abort, 20: abort });
+    machine.setBreakpoint('20', { after: true }); // shared State, wrong arrival
+    haltState.debug = true;
+    try {
+      const events: string[] = [];
+      const session = machine.debugRun();
+      session.on('pause', () => { events.push('pause'); session.continue(); });
+      session.on('abort', () => { events.push('abort'); });
+      await session.start();
+      expect(events).toEqual(['abort']);
+    } finally {
+      machine.clearBreakpoints();
+      haltState.debug = false;
+    }
   });
 
   test('step and halt listeners fire during an uninterrupted run', async () => {
